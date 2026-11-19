@@ -37,80 +37,69 @@ for(i in seq_along(rut_vec)) {
   )
 }
 
-extract_pause_features <- function(rawdata, annotations,
+extract_pause_features <- function(rawdata, annotations = NULL,
                                    span = 21,
                                    pause_fraction = 0.8) {
   
-  # Extract position and time
   position <- rawdata$fly
   time <- rawdata$time
   
-  n <- length(position)
-  
-  # Calculate changes in position
   velocity <- c(NA, diff(position))
   acceleration <- c(NA, diff(velocity))
   
-  # Create feature data frame
   features <- data.frame(
     time = time,
-    variancemid = frollvar(position, n = span,
-                        align = "center", fill = NA),
-    varianceright = frollvar(position, n = span,
-                           align = "right", fill = NA),
-    varianceleft = frollvar(position, n = span,
-                           align = "left", fill = NA),
-    sd = sqrt(frollvar(position, n = span,
-                       align = "center", fill = NA)),
-    mean_abs_velocity = frollmean(
-      abs(velocity), n = span,
-      align = "center", fill = NA
+    variance = data.table::frollvar(
+      position, n = span, align = "center", fill = NA
     ),
-    max_abs_velocity = frollapply(
-      abs(velocity), n = span,
-      FUN = max, align = "center", fill = NA,
-      na.rm = TRUE
+    sd = sqrt(data.table::frollvar(
+      position, n = span, align = "center", fill = NA
+    )),
+    mean_abs_velocity = data.table::frollmean(
+      abs(velocity), n = span, align = "center", fill = NA
     ),
-    mean_abs_acceleration = frollmean(
-      abs(acceleration), n = span,
-      align = "center", fill = NA
+    max_abs_velocity = data.table::frollapply(
+      abs(velocity), n = span, FUN = max,
+      align = "center", fill = NA, na.rm = TRUE
+    ),
+    mean_abs_acceleration = data.table::frollmean(
+      abs(acceleration), n = span, align = "center", fill = NA
     )
   )
   
-  # Assign pause labels to individual samples
-  is_pause <- rep(FALSE, n)
-  
-  if (nrow(annotations) > 0) {
-    for (i in seq_len(nrow(annotations))) {
-      is_pause <- is_pause |
-        (time >= annotations$start[i] &
-           time <= annotations$end[i])
+  # Only generate labels when annotations are supplied
+  if (!is.null(annotations)) {
+    
+    is_pause <- rep(FALSE, length(time))
+    
+    if (nrow(annotations) > 0) {
+      for (i in seq_len(nrow(annotations))) {
+        is_pause <- is_pause |
+          (time >= annotations$start[i] &
+             time <= annotations$end[i])
+      }
     }
+    
+    pause_fraction_vec <- data.table::frollmean(
+      as.numeric(is_pause),
+      n = span,
+      align = "center",
+      fill = NA
+    )
+    
+    features$pause <- ifelse(
+      pause_fraction_vec >= pause_fraction,
+      "pause",
+      "flight"
+    )
+    
+    features$pause <- factor(
+      features$pause,
+      levels = c("flight", "pause")
+    )
   }
   
-  # Calculate the fraction of pause samples in each window
-  pause_fraction_vec <- frollmean(
-    as.numeric(is_pause),
-    n = span,
-    align = "center",
-    fill = NA
-  )
-  
-  # Label windows with sufficient overlap with a pause
-  features$pause <- ifelse(
-    pause_fraction_vec >= pause_fraction,
-    "pause",
-    "flight"
-  )
-  
-  # Remove windows with incomplete feature values
   features <- features[complete.cases(features), ]
-  
-  # Make the target a factor for classification
-  features$pause <- factor(
-    features$pause,
-    levels = c("flight", "pause")
-  )
   
   return(features)
 }
@@ -185,9 +174,7 @@ set.seed(123)
 
 #Trains random forest model
 rf_model <- randomForest(
-  pause ~ variancemid +
-    varianceright + 
-    varianceleft +
+  pause ~ variance +
     sd +
     mean_abs_velocity +
     max_abs_velocity +
@@ -196,6 +183,33 @@ rf_model <- randomForest(
   ntree = 500,
   importance = TRUE,
   classwt = c("flight" = 1, "pause" = 5)
+)
+
+#Saves the model to a file 
+
+saveRDS(rf_model, "pause_detection_random_forest.rds")
+
+#Saves the model metadata to file 
+
+model_info <- list(
+  model = rf_model,
+  features = c(
+    "variance",
+    "sd",
+    "mean_abs_velocity",
+    "max_abs_velocity",
+    "mean_abs_acceleration"
+  ),
+  window_size = 21,
+  sampling_interval_ms = 50,
+  pause_threshold = 0.8,
+  model_type = "Random Forest",
+  number_of_trees = 500
+)
+
+saveRDS(
+  model_info,
+  "pause_detection_model.rds"
 )
 
 print(rf_model)
@@ -232,3 +246,161 @@ data.frame(
   Recall = recall,
   F1 = F1
 )
+
+
+########This needs to be moved to the functions part (also the extract_features function)########
+
+
+#Function to call model and return results: 
+
+detect_pauses <- function(rawdata,
+                          model_file = "pause_detection_model.rds",
+                          threshold = 0.5,
+                          span = 21) {
+  
+  # Load the trained model
+  model_info <- readRDS(model_file)
+  
+  # Support both a model_info list and a directly saved RF model
+  if (is.list(model_info) && !is.null(model_info$model)) {
+    rf_model <- model_info$model
+  } else {
+    rf_model <- model_info
+  }
+  
+  # Extract features
+  features <- extract_pause_features(
+    rawdata,
+    annotations = NULL,
+    span = span
+  )
+  
+  # Predict pause probabilities
+  pause_prob <- predict(
+    rf_model,
+    newdata = features,
+    type = "prob"
+  )[, "pause"]
+  
+  # Classify windows
+  is_pause <- pause_prob >= threshold
+  
+  # Get recording sampling interval
+  dt <- median(diff(rawdata$time), na.rm = TRUE)
+  
+  if (!is.finite(dt) || dt <= 0) {
+    stop("Could not determine a valid sampling interval.")
+  }
+  
+  # Identify continuous pause intervals
+  runs <- rle(is_pause)
+  
+  run_ends <- cumsum(runs$lengths)
+  run_starts <- run_ends - runs$lengths + 1
+  
+  pause_runs <- which(runs$values)
+  
+  # Convert runs into start/end times
+  if (length(pause_runs) > 0) {
+    
+    pauses <- data.frame(
+      start = features$time[run_starts[pause_runs]] - dt / 2,
+      end = features$time[run_ends[pause_runs]] + dt / 2
+    )
+    
+    # Keep intervals within recording boundaries
+    pauses$start <- pmax(pauses$start, min(rawdata$time))
+    pauses$end <- pmin(pauses$end, max(rawdata$time))
+    
+  } else {
+    
+    pauses <- data.frame(
+      start = numeric(),
+      end = numeric()
+    )
+  }
+  
+  # Calculate number of pauses
+  number_pauses <- nrow(pauses)
+  
+  # Calculate total pause duration
+  pause_duration <- sum(
+    pauses$end - pauses$start
+  )
+  
+  # Calculate percentage of recording spent in pauses
+  recording_duration <- max(rawdata$time) - min(rawdata$time)
+  
+  percentage_pause <- if (recording_duration > 0) {
+    100 * pause_duration / recording_duration
+  } else {
+    NA_real_
+  }
+  
+  # Prepare plotting data
+  plot_data <- data.frame(
+    time = rawdata$time,
+    fly = rawdata$fly
+  )
+  
+  # Generate plot
+  # Convert raw data to xts
+  plot_data <- xts::xts(
+    as.numeric(rawdata$fly),
+    order.by = as.POSIXct(
+      rawdata$time / 1000,
+      origin = "1970-01-01",
+      tz = "UTC"
+    )
+  )
+  
+  colnames(plot_data) <- "Fly position"
+  
+  # Create interactive dygraph
+  p <- dygraphs::dygraph(
+    plot_data,
+    main = "Detected flight pauses"
+  ) %>%
+    dygraphs::dyAxis(
+      "x",
+      label = "Time (ms)",
+      valueFormatter = htmlwidgets::JS(
+        "function(ms) { return Math.round(ms); }"
+      ),
+      axisLabelFormatter = htmlwidgets::JS(
+        "function(d) { return d.getTime(); }"
+      )
+    ) %>%
+    dygraphs::dyAxis(
+      "y",
+      label = "Fly position (arbitrary units)"
+    )
+  
+  # Add red shading for detected pauses
+  if (nrow(pauses) > 0) {
+    for (i in seq_len(nrow(pauses))) {
+      p <- p %>%
+        dygraphs::dyShading(
+          from = as.POSIXct(
+            pauses$start[i] / 1000,
+            origin = "1970-01-01",
+            tz = "UTC"
+          ),
+          to = as.POSIXct(
+            pauses$end[i] / 1000,
+            origin = "1970-01-01",
+            tz = "UTC"
+          ),
+          color = "#B22222"
+        )
+    }
+  }
+  
+  # Return results
+  return(list(
+    plot = p,
+    number_pauses = number_pauses,
+    percentage_pause = percentage_pause,
+    pause_intervals = pauses
+  ))
+}
