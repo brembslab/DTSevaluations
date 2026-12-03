@@ -1,7 +1,7 @@
-#Install needed packages #TODO move to package installation file
+#Install needed packages
 #install.packages(c("randomForest", "dplyr", "caret", "shiny", "plotly")) #Commented out since you only have to install them once
 
-#Initilize libraries #TODO: Move to library initialization
+#Initilize libraries
 library(randomForest)
 library(dplyr)
 library(caret)
@@ -10,38 +10,24 @@ library(plotly)
 library(htmlwidgets)
 
 trainingdata <- list()
-testingdata <- list()
 
-wtb_vec <- seq(0, 43, by = 1) #Creates a vector, numbering the wtb flies, to be used as training data
-rut_vec <- seq(0, 26, by = 1) #Creates a vector, numbering the rut flies, to be used as testing data
+test_vec <- seq(1, 178, by = 1) #Creates a vector, numbering the trainingdata flies
 
-# Generate training data from the wtb flies
-for(x in seq_along(wtb_vec)) {
+
+# Generate training data from the trainingdata flies
+for(x in seq_along(test_vec)) {
   
-  file_number <- wtb_vec[x]
+  file_number <- test_vec[x]
   
   trainingdata[[x]] <- flyDataImport(
     paste0(
-      "/media/fridik/Data 1/Project/DTSevaluations/example_data/Self-learning/wtb-",
+      "/media/fridik/Data 1/Project/DTSevaluations/trainingdata/pause_detection/test-",
       file_number,
       ".xml"
     )
   )
 }
 
-# Generate testing data from the rut flies
-for(i in seq_along(rut_vec)) {
-  
-  file_number <- rut_vec[i]
-  
-  testingdata[[i]] <- flyDataImport(
-    paste0(
-      "/media/fridik/Data 1/Project/DTSevaluations/example_data/Self-learning/rut-",
-      file_number,
-      ".xml"
-    )
-  )
-}
 
 #Cycles through zoomable plots of the data, promting you to mark the pauses or declare no pauses, drag to zoom, use shift-drag to mark a pause, 
 #r to save and continue and u to undo
@@ -69,6 +55,7 @@ server <- function(input, output, session) {
     )
   )
   
+  
   # All saved annotations
   pause_annotations <- reactiveVal(list())
   
@@ -77,11 +64,29 @@ server <- function(input, output, session) {
   
   # Load previous annotations if they exist
   if (file.exists(annotation_file)) {
-    
-    pause_annotations(
-      readRDS(annotation_file)
-    )
+    saved_annotations <- readRDS(annotation_file)
+  } 
+  else {
+    saved_annotations <- vector("list", length(trainingdata))
   }
+  
+  #Makes sure the list of annotations is the same as the number of training data files
+  length(saved_annotations) <- length(trainingdata)
+ 
+  pause_annotations <- reactiveVal(saved_annotations)
+  
+  # Find the first recording that hasn't been annotated
+  unfinished_files <- which(
+    sapply(saved_annotations, is.null)
+  )
+  
+  if (length(unfinished_files) > 0) {
+    start_file <- unfinished_files[1]
+  } else {
+    start_file <- 1
+  }
+  
+  current_file <- reactiveVal(start_file)
   
   output$trace <- renderPlotly({
     
@@ -93,6 +98,15 @@ server <- function(input, output, session) {
     # Get pauses for this file
     current_pauses <- pauses()
     
+    # Get stored zoom range
+    current_zoom <- zoom_range()
+    
+    # Configure x-axis
+    x_axis <- list(title = "Time (ms)")
+    
+    if (!is.null(current_zoom)) {
+      x_axis$range <- current_zoom
+    }
     
     p <- plot_ly(
       data,
@@ -103,8 +117,8 @@ server <- function(input, output, session) {
       source = "pause_plot"
     ) %>%
       layout(
-        title = paste0("wtb-", file_number - 1),
-        xaxis = list(title = "Time (ms)"),
+        title = paste0("fly-", file_number),
+        xaxis = x_axis,
         yaxis = list(title = "Flight position"),
         dragmode = "zoom"
       )
@@ -225,6 +239,37 @@ server <- function(input, output, session) {
     p
   })
   
+  # Store the current zoom range
+  zoom_range <- reactiveVal(NULL)
+  
+  # Capture zoom and pan events
+  observeEvent(
+    plotly::event_data("plotly_relayout", source = "pause_plot"),
+    {
+      event <- plotly::event_data(
+        "plotly_relayout",
+        source = "pause_plot"
+      )
+      
+      if (!is.null(event[["xaxis.range[0]"]]) &&
+          !is.null(event[["xaxis.range[1]"]])) {
+        
+        zoom_range(c(
+          event[["xaxis.range[0]"]],
+          event[["xaxis.range[1]"]]
+        ))
+        
+      } else if (isTRUE(event[["xaxis.autorange"]])) {
+        
+        zoom_range(NULL)
+      }
+    }
+  )
+  
+  # Reset zoom when moving to another recording
+  observeEvent(current_file(), {
+    zoom_range(NULL)
+  }, ignoreInit = TRUE)
   
   # Add a pause
   observeEvent(input$pause_selection, {
@@ -268,6 +313,8 @@ server <- function(input, output, session) {
     
     file_number <- current_file()
     
+    saved <- isolate(pause_annotations())
+    
     # Save current pauses
     saved <- pause_annotations()
     
@@ -277,6 +324,11 @@ server <- function(input, output, session) {
     
     # Permanently save to disk
     saveRDS(saved, annotation_file)
+    
+    pauses(data.frame(
+      start = numeric(),
+      end = numeric()
+    ))
     
     
     # Print what was saved
