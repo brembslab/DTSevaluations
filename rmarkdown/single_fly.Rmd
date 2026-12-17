@@ -29,6 +29,10 @@ knitr::opts_chunk$set(echo = TRUE)
 
 **Date and time of the experiment:** `r format(as.POSIXct(gsub("T", " ", experiment$dateTime)),'%A, %B %d, %Y %H:%M:%S')`  
 **Raw data file (XML):** `r paste('<a href="', basename(xml_name), '">', flyname, '</a>', sep = "")`  
+**Resource Identifiers:**
+**Recording:** [`r paste(singleflydata$URIs$recording)`](https://doi.org/`r paste(singleflydata$URIs$recording)`)
+**Analysis:** [`r paste(singleflydata$URIs$analysis)`](https://doi.org/`r paste(singleflydata$URIs$analysis)`)
+**Datamodel:** [`r paste(singleflydata$URIs$datamodel)`](https://doi.org/`r paste(singleflydata$URIs$datamodel)`)  
 **Experimenter:** `r paste(experimenter$firstname, experimenter$lastname, sep = " ")`; **ORCID:** [`r paste(experimenter$orcid)`](http://orcid.org/`r paste(experimenter$orcid)`)  
 **Experiment description:** `r paste(experiment$description)`  
 **Experiment duration:** `r paste(experiment$duration)`s  
@@ -77,187 +81,83 @@ reactable(setDT(as.data.frame(periods), keep.rownames = "property")[],
     ##dyplot traces
     dytraces(rawdata)
 
- 
-## Plot flight pauses
-#vel <- c(NA, diff(rawdata$fly, lag = 4))
-#abvel <- abs(vel)
-#avgvel <- mean(abvel, na.rm=TRUE)
-##lowvel <- sort(abvel)##Sorts the velocity vector
-#ratiovel <- length(lowvel)/500 ##Finds bottom 0.2% of velocity
-##lowvel <- lowvel[1:ratiovel]
-##cutoff <- mean(lowvel, na.rm=TRUE)
-##cutoff <- 10
-##lowvel <- vel < cutoff
-span <- 31 ##Sets the span for the rolling variance
-##velvar <- frollvar(abvel, n= span, align = "right", fill = NA) ##Takes a rolling variance
-threshold <- 200 ##Sets threshold for low variance
-min_length <- 15 ##Sets the minimum length considered a flight pause
-direc_vec <- c("left", "right", "center") #number of alignments
-var_vec_list <- vector("list", length(direc_vec)) #Creates variance vector list
-def_pause_list <- vector("list", length(direc_vec)) #Creates logical vector list
-names(def_pause_list) <- direc_vec #Assigns names to list
-names(var_vec_list) <- direc_vec #Assigns names to list
-for (y in direc_vec) {
-  var_vec_list[[y]] <- frollvar(rawdata$fly, n = span, align = y, fill = NA) ##Takes a rolling variance
-  # avg <- mean(var_vec_list[[y]], na.rm=TRUE)
-  # low <- sort(var_vec_list[[y]])##Sorts the variance vector
-  # ratio <- length(low)/3 ##Finds bottom 10% of variance
-  # low <- low[1:ratio]
-  # threshold <- mean(low, na.rm=TRUE)
-  pot_pause <- var_vec_list[[y]] < threshold ##Finds variance below threshold
-  pot_pause[is.na(pot_pause)] <- FALSE ##Sets NA to FALSE
-  def_pause_temp <- rle(pot_pause) ##Analyzes run length of TRUE on pot_pause
-  def_pause_temp$values[is.na(def_pause_temp$values)] <- FALSE ##Sets NA values to FALSE
-  too_short <- def_pause_temp$values & def_pause_temp$lengths < min_length ##Defines stretches of TRUE runs that are too short too be pauses
-  def_pause_temp$values[too_short] <- FALSE ##Sets short runs to FALSE
-  def_pause_temp <- inverse.rle(def_pause_temp) ##Rebuilds logical vector
-  def_pause_temp[is.na(def_pause_temp)] <- FALSE ##Sets NA to FALSE
-  def_pause_list[[y]] <-def_pause_temp #Puts output in a list
-}
-def_pause <- Reduce("|", def_pause_list) ##creates a logical vector including both left and right variance pauses
-def_pause[is.na(def_pause)] <- FALSE ##Sets NA to FALSE
-working_array <- data.frame(rawdata$time, rawdata$fly, var_vec_list[1], var_vec_list[2], var_vec_list[3], def_pause_list[1], def_pause_list[2], def_pause_list[3], def_pause)
-num_pause <- sum(def_pause, na.rm=TRUE) ##Determines number of TRUE values
-per_pause <- num_pause/length(def_pause)*100 ##Calculates the ratio of time in pause
-result <- paste("Percent of trial not flying", per_pause, "%")
-print(result) ##Shows the ratio in the singlefly html, will be moved to     a table in the summary later
-##dyplot traces with variance in different color
-new_format_data <- xts::xts(as.numeric(rawdata$fly), order.by = as.POSIXct(rawdata$time / 1000, origin = "1970-01-01")) ##Formats data for dygraph
-colnames(new_format_data) <- "fly"
-r <- rle(def_pause)
-r$values[is.na(r$values)] <- FALSE
 
-ends <- cumsum(r$lengths)
-starts <- ends - r$lengths + 1
-
-pause_segments <- data.frame(
-  start = starts[r$values],
-  end   = ends[r$values]
-)
-
-runs <- data.frame(
-  value = r$values,
-  start = starts,
-  end = ends,
-  length = r$lengths
-)
-#builds data.frame for visualizing run lengths
-# r <- rle(lowvel)
-# r$values[is.na(r$values)] <- FALSE
-# 
-# ends <- cumsum(r$lengths)
-# starts <- ends - r$lengths + 1
-# 
-# pause_segments <- data.frame(
-#   start = starts[r$values],
-#   end   = ends[r$values]
-# )
-# 
-# runs <- data.frame(
-#   value = r$values,
-#   start = starts,
-#   end = ends,
-#   length = r$lengths
-# )
-
-true_runs <- subset(runs, value) #runs of TRUE
-
-segments <- lapply(
-  seq_len(nrow(true_runs)),
-  function(i) true_runs$start[i]:true_runs$end[i]
-)
-
-#Creates a list of TRUE runs
-
-##To do: Take average var for each segment, left to half, right to second half, compare to var before and after, remove if not sig diff.
-lst <- var_vec_list
-lowest_var_vec <- do.call(pmin, lst) #Make a variance vector containing the lowest of the three variences 
-stopmean <- mean(lowest_var_vec[def_pause])
-
-df_list <- lapply(seq_along(segments), function(i) {
-  idx <- segments[[i]]
-
-  data.frame(
-    segment = i,
-    list_index = idx,
-    torque = rawdata$fly[idx],
-    time = rawdata$time[idx],
-    lowest_var = lowest_var_vec[idx]
-  )
-})
-
-
-#Makes a list of TRUE segments, including other data for working with further
-average_list <- sapply(df_list, function(df) mean(df$torque))
-average_var <- sapply(df_list, function(df) var(df$torque))
-median_list <- sapply(df_list, function(df) median(df$torque))
-##To do: Make an if clause to limit centers to number in list, determine max by trial and error.
-n_centers <- min(10, length(unique(as.data.frame(median_list))))
-clusters <- kmeans(median_list, centers = n_centers, nstart = 25) ##groups them into clusters
-largest_cluster <- which.max(clusters$size) ##Finds the largest cluster, ##To do: If all clusters same size, use one with lowest variance 
-idx <- which(clusters$cluster == largest_cluster)
-df_list_largest <- df_list[idx]
-
-stopifnot(xts::is.xts(new_format_data)) ##Safety break
-graph_shaded <- dygraph(new_format_data) %>%
-  dyAxis("x",
-    label ="Time (ms)",
-    valueFormatter = JS(
-      "function(ms) {
-         return Math.round(ms);
-       }"
-    ),
-    axisLabelFormatter = JS(
-      "function(d) {
-         return d.getTime();
-       }"
-    ) 
-  ) %>%  dyAxis("y", label = "Position (arbitrary units)")
-    ##Creates the graph and labels the x- & y-axis
+    #detect pauses
+    detected_pauses <- detect_pauses(rawdata)
+    pauses <- detected_pauses
     
-for(i in seq_len(nrow(pause_segments))) {
-
-  start_idx <- pause_segments$start[i]
-  end_idx   <- pause_segments$end[i]
-
-  if (!is.na(start_idx) && !is.na(end_idx) &&
-  start_idx > 0 && end_idx <= NROW(new_format_data)) {
-
-  start_time <- index(new_format_data)[start_idx]
-  end_time   <- index(new_format_data)[end_idx]
-
-  if (!is.na(start_time) && !is.na(end_time)) {
-  graph_shaded <- graph_shaded %>% dyShading(
-    from = start_time,
-    to = end_time,
-    color = "#B22222"
-      )
-    }
-  }
-}
-
-for (seg in df_list_largest) {
-
-  start_time <- as.POSIXct(min(seg$time) / 1000,
-                           origin = "1970-01-01",
-                           tz = "UTC")
-
-  end_time <- as.POSIXct(max(seg$time) / 1000,
-                         origin = "1970-01-01",
-                         tz = "UTC")
-
-  graph_shaded <- graph_shaded %>%
-    dyShading(
-      from = start_time,
-      to = end_time,
-      color = "#B22222"
+      # Calculate number of pauses
+    number_pauses <- nrow(pauses)
+   
+    # Calculate total pause duration
+    pause_duration <- sum(
+    pauses$end - pauses$start
     )
-}
+   
+    # Calculate percentage of recording spent in pauses
+   recording_duration <- max(rawdata$time)
+   
+   percentage_pause <- 100 * pause_duration / recording_duration
+   
+    # Prepare plotting data
+   plot_data <- data.frame(
+     time = rawdata$time,
+     fly = rawdata$fly
+   )
+   
+   # Generate plot
+   # Convert raw data to xts
+   plot_data <- xts::xts(
+     as.numeric(rawdata$fly),
+     order.by = as.POSIXct(
+       rawdata$time / 1000,
+       origin = "1970-01-01",
+       tz = "UTC"
+     )
+   )
+   
+   # Create interactive dygraph
+   p <- dygraphs::dygraph(
+     plot_data,
+     main = "Detected flight pauses"
+   ) %>%
+     dygraphs::dyAxis(
+       "x",
+       label = "Time (ms)",
+       valueFormatter = htmlwidgets::JS(
+         "function(ms) { return Math.round(ms); }"
+       ),
+       axisLabelFormatter = htmlwidgets::JS(
+         "function(d) { return d.getTime(); }"
+       )
+     ) %>%
+     dygraphs::dyAxis(
+       "y",
+       label = "Fly position (arbitrary units)"
+     )
+   # Add red shading for detected pauses
+   if (nrow(pauses) > 0) {
+     for (i in seq_len(nrow(pauses))) {
+       p <- p %>%
+         dygraphs::dyShading(
+           from = as.POSIXct(
+             pauses$start[i] / 1000,
+             origin = "1970-01-01",
+             tz = "UTC"
+           ),
+           to = as.POSIXct(
+             pauses$end[i] / 1000,
+             origin = "1970-01-01",
+             tz = "UTC"
+           ),
+           color = "#B22222"
+         )
+     }
+   }
 
-graph_shaded <- dyRangeSelector(graph_shaded)
-graph_shaded ##Prints the graph with flight pauses shaded
-#plot(abvel)
-
+   p
+   print(paste0("Total number of pauses is: ", number_pauses))
+   print(paste0("Percentage of flight time spent in pause is: ", percentage_pause, "%"))
 ```
 
 ## Time Traces by Period (20Hz)

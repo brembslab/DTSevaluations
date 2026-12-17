@@ -308,3 +308,144 @@ weightedDownsample20Hz <- function(rawdata, sequence, experiment, NofPeriods) {
   # return the downsampled data
   return(rawdataDown)
 }
+
+
+ #Extract features for the 'detect pauses()' function to use
+ 
+ extract_pause_features <- function(rawdata, annotations = NULL,
+                                    span = 21,
+                                    pause_fraction = 0.8) {
+   
+   position <- rawdata$fly
+   time <- rawdata$time
+   
+   velocity <- c(NA, diff(position))
+   acceleration <- c(NA, diff(velocity))
+   
+   features <- data.frame(
+     time = time,
+     variance = data.table::frollvar(
+       position, n = span, align = "center", fill = NA
+     ),
+     sd = sqrt(data.table::frollvar(
+       position, n = span, align = "center", fill = NA
+     )),
+     mean_abs_velocity = data.table::frollmean(
+       abs(velocity), n = span, align = "center", fill = NA
+     ),
+     max_abs_velocity = data.table::frollapply(
+       abs(velocity), n = span, FUN = max,
+       align = "center", fill = NA, na.rm = TRUE
+     ),
+     mean_abs_acceleration = data.table::frollmean(
+       abs(acceleration), n = span, align = "center", fill = NA
+     )
+   )
+   
+   # Only generate labels when annotations are supplied
+   if (!is.null(annotations)) {
+     
+     is_pause <- rep(FALSE, length(time))
+     
+     if (nrow(annotations) > 0) {
+       for (i in seq_len(nrow(annotations))) {
+         is_pause <- is_pause |
+           (time >= annotations$start[i] &
+              time <= annotations$end[i])
+       }
+     }
+     
+     pause_fraction_vec <- data.table::frollmean(
+       as.numeric(is_pause),
+       n = span,
+       align = "center",
+       fill = NA
+     )
+     
+     features$pause <- ifelse(
+       pause_fraction_vec >= pause_fraction,
+       "pause",
+       "flight"
+     )
+     
+     features$pause <- factor(
+       features$pause,
+       levels = c("flight", "pause")
+     )
+   }
+   
+   features <- features[complete.cases(features), ]
+   
+   return(features)
+ }
+
+ #Uses data from 'extract_features()' to identify pauses
+ 
+ detect_pauses <- function(rawdata,
+                           threshold = 0.5,
+                           span = 21) {
+    
+   
+   # Loads the model
+     rf_model <- model_info$model
+ 
+   # Extract features
+   features <- extract_pause_features(
+     rawdata,
+     annotations = NULL,
+     span = span
+   )
+   
+   # Predict pause probabilities
+   pause_prob <- predict(
+     rf_model,
+     newdata = features,
+     type = "prob"
+   )[, "pause"]
+   
+   # Classify windows
+   is_pause <- pause_prob >= threshold
+   
+   # Set recording sampling interval in ms
+   dt <- 50
+   
+   # Identify continuous pause intervals
+   runs <- rle(is_pause)
+   
+   run_ends <- cumsum(runs$lengths)
+   run_starts <- run_ends - runs$lengths + 1
+   
+   pause_runs <- which(runs$values)
+   
+   # Convert runs into start/end times
+   if (length(pause_runs) > 0) {
+     
+     pauses <- data.frame(
+       start = features$time[run_starts[pause_runs]] - dt / 2,
+       end = features$time[run_ends[pause_runs]] + dt / 2
+     )
+     
+     # Keep intervals within recording boundaries
+     pauses$start <- pmax(pauses$start, min(rawdata$time))
+     pauses$end <- pmin(pauses$end, max(rawdata$time))
+     
+   } else {
+     
+     pauses <- data.frame(
+       start = numeric(),
+       end = numeric()
+     )
+   }
+   
+   # Calculate number of pauses
+   number_pauses <- nrow(pauses)
+   
+   # Calculate total pause duration
+   pause_duration <- sum(
+     pauses$end - pauses$start
+   )
+   
+   # Return results
+   return(pauses)
+ }
+ 

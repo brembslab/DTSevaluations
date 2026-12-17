@@ -4,7 +4,7 @@
 
 setwd(dirname(parent.frame(2)$ofile)) #set working directory to source file location (allows loading of function files)
 
-## source libraries and functions needed for analysis
+## source libraries and functions needed for ysis
 source("include/includes.R")
 source("include/importfunctions.R")
 source("include/plotfunctions.R")
@@ -24,6 +24,10 @@ source("include/prerequisites.R")
 ## Initialize empty lists where data are collected and some other variables
 source("include/initialize.R")
 
+model_file = "models/pause_detection_model.rds"
+model_info <- readRDS(model_file)
+
+
 for(x in 1:NofGroups) #start main loop that collects data in each experimental group
 {
   #gather necessary data and variables
@@ -38,7 +42,7 @@ for(x in 1:NofGroups) #start main loop that collects data in each experimental g
   
   #start actually evaluating
   print(paste("Evaluating experiments in group: ",grp_title,sep = ""), quote=FALSE)
-  ## Doesn't work for Linux pb <- winProgressBar(title = "progress bar", min = 0, max = length(xml_list), width = 300)
+  ## Doesn't work for Linux pb <- pbgressBar(title = "progress bar", min = 0, max = length(xml_list), width = 300)
 
   for (l in 1:length(xml_list)) #start the loop that evaluates each individual fly, one at a time
     {
@@ -71,12 +75,12 @@ for(x in 1:NofGroups) #start main loop that collects data in each experimental g
       xml_list[[l]] = paste('<a href="',flyname,'_qc.html">', flyname,'</a>', sep = '')  #create link to each single fly quality control HTML document to be used in dataset evaluation
       
       #open window with progress bar
-      ##Doesn't work on Linux setWinProgressBar(pb, l, title=paste(round(l/length(xml_list)*100, 0), "% of",grp_title,"done"))
+      ##Doesn't work on Linux setpbgressBar(pb, l, title=paste(round(l/length(xml_list)*100, 0), "% of",grp_title,"done"))
       
     } #for number of flies in xml_list - from here on group evaluations
   
   #close progress bar window
-  close(pb)
+  ##Doesn't work on Linux close(pb)
   
   exp_groups[[x]] <- c(grp_title, grp_description, xml_list) #add name and description and file links to dataframe to be used in dataset evaluation document
   
@@ -113,5 +117,5 @@ rmarkdown::render(paste(start.wd,"/rmarkdown/dataset.Rmd", sep=""),             
 #### ----- end RMarkdown for dataset evaluations ----- #################################################
 
 Progressbar = mtext(paste("Runtime was",(round(((Sys.time() - start_time)), 3)), " minutes in total"), side = 1, line = 1)
-
+# 
 setwd(start.wd)

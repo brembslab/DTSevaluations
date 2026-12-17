@@ -32,7 +32,12 @@ install.packages(c("ggplot2",
                 "wrMisc",
                 "raincloudplots",
                 "ggpmisc",
-                "ggrain"))
+                "ggrain",
+                "randomForest",
+                "dplyr",
+                "caret",
+                "shiny",
+                "plotly"))
 
 if (!requireNamespace("BiocManager", quietly = TRUE))
   install.packages("BiocManager")
